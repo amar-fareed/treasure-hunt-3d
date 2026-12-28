@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Treasure Hunt 3D</title>
+<meta name="claude:search" content="A first-person 3D treasure hunt adventure game. Explore five torch-lit rooms, open doors, collect a key and relics, survive ten hidden traps and unlock the treasure chest.">
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;overflow:hidden;background:#000;color:#f3e6c4;font:16px Georgia,serif;user-select:none}
+canvas{display:block}
+.box{position:fixed;background:#140f0acc;border:1px solid #b8913f;border-radius:8px;padding:10px 14px}
+#stats{left:12px;top:12px;width:240px}
+#bar{height:12px;background:#000;margin-top:6px}#fill{height:100%;background:#4fb286;transition:.3s}
+#room{left:50%;top:12px;transform:translateX(-50%);color:#f2c14e;font-size:20px;white-space:nowrap}
+#inv{right:12px;top:12px;min-width:170px;line-height:1.6}
+#help{left:12px;bottom:12px;font-size:13px}
+#cross{position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px;border-radius:50%;background:#fff;box-shadow:0 0 0 1px #000}
+#prompt,#msg{position:fixed;width:100%;text-align:center;text-shadow:0 2px 4px #000;pointer-events:none}
+#prompt{top:56%;color:#ffd873;font-size:19px}#msg{bottom:80px;font-size:20px}
+#flash{position:fixed;inset:0;background:#b00;opacity:0;pointer-events:none;transition:opacity .4s}
+#warn{position:fixed;top:28%;width:100%;text-align:center;font-size:30px;font-weight:bold;color:#ff6b5a;text-shadow:0 0 12px #000;pointer-events:none}
+#screen{position:fixed;inset:0;background:#080604d9;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:20px}
+#screen h1{color:#f2c14e;font-size:40px}
+button{font:18px Georgia,serif;padding:10px 24px;min-width:220px;background:#2a2013;color:#f2c14e;border:1px solid #f2c14e;border-radius:6px;cursor:pointer}
+button:hover{background:#f2c14e;color:#1b140a}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="stats" class="box">Health <b id="hp"></b>/100<div id="bar"><div id="fill"></div></div></div>
+<div id="room" class="box"></div>
+<div id="inv" class="box"></div>
+<div id="help" class="box">WASD move · Mouse look · Space jump<br>E interact, rest or use potion · H potion · P pause<br>M music · N sound effects</div>
+<div id="cross"></div><div id="prompt"></div><div id="msg"></div><div id="flash"></div><div id="warn"></div>
+<div id="healfx" style="position:fixed;inset:0;pointer-events:none;box-shadow:inset 0 0 140px #3dff9a;opacity:0"></div>
+<div id="restbox" class="box" style="left:50%;bottom:130px;transform:translateX(-50%);width:260px;text-align:center" hidden>Healing…<div style="height:10px;background:#000;margin-top:6px"><div id="restfill" style="height:100%;background:#3dff9a"></div></div></div>
+<div id="screen">
+  <h1 id="title">Treasure Hunt</h1>
+  <p id="text">Find the small key, cross five rooms and unlock the chest.<br>Ten hidden traps await. Watch for odd floors and jump over low dangers. Click to capture the mouse, or drag to look.</p>
+  <button id="play">Start adventure</button>
+  <button id="again">Restart</button>
+  <button id="music">Music: on</button>
+  <button id="sfx">Sound effects: on</button>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), V=THREE.Vector3, SIZE=14;
+const NAMES=['Old Entrance','Dark Library','Hidden Garden','Stone Hall','Treasure Chamber'];
+
+/* ===== Renderer and scene ===== */
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
+renderer.setSize(innerWidth,innerHeight);
+renderer.shadowMap.enabled=true;
+renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure=1.25;
+document.body.prepend(renderer.domElement);
+const scene=new THREE.Scene();
+scene.fog=new THREE.FogExp2(0x0b0806,.035);
+scene.background=new THREE.Color(0x070a18);
+const camera=new THREE.PerspectiveCamera(72,innerWidth/innerHeight,.1,100);
+camera.rotation.order='YXZ';
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+
+/* ===== Procedural textures ===== */
+function texture(base,line,type){
+  const c=document.createElement('canvas');c.width=c.height=256;
+  const g=c.getContext('2d');g.fillStyle=base;g.fillRect(0,0,256,256);
+  for(let i=0;i<5000;i++){
+    g.fillStyle=Math.random()<.5?'#0002':'#fff1';
+    g.fillRect(Math.random()*256,Math.random()*256,3,type==='grass'?10:3);
+  }
+  g.strokeStyle='#0005';g.lineWidth=1;
+  if(type!=='grass')for(let i=0;i<14;i++){let x=Math.random()*256,y=Math.random()*256;g.beginPath();g.moveTo(x,y);for(let k=0;k<5;k++)g.lineTo(x+=Math.random()*20-10,y+=Math.random()*14);g.stroke()}
+  g.strokeStyle=line;g.lineWidth=5;
+  if(type==='brick')for(let y=0;y<4;y++)for(let x=-1;x<3;x++)g.strokeRect(x*128+(y%2)*64,y*64,128,64);
+  if(type==='tile')for(let y=0;y<2;y++)for(let x=0;x<2;x++)g.strokeRect(x*128,y*128,128,128);
+  if(type==='wood')for(let x=0;x<=256;x+=42){g.beginPath();g.moveTo(x,0);g.lineTo(x,256);g.stroke()}
+  const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;return t;
+}
+function mat(base,line,type,extra){
+  const t=texture(base,line,type);
+  return new THREE.MeshStandardMaterial(Object.assign({map:t,bumpMap:t,bumpScale:.04,roughness:.85},extra));
+}
+const walls=[mat('#76654f','#302820','brick'),mat('#4a3a4e','#1c1520','brick'),mat('#53684a','#1f2b1c','brick'),mat('#6c7076','#272a2e','brick'),mat('#a57c32','#4b3510','brick')];
+const floors=[mat('#5b5046','#2b241e','tile'),mat('#5a3a22','#26170c','wood'),mat('#38632c','#000','grass'),mat('#60656b','#2c3035','tile'),mat('#8c6a2a','#e0b64c','tile')];
+const wood=mat('#6b4423','#2d1a0b','wood'), stone=mat('#888278','#444','none');
+const gold=new THREE.MeshStandardMaterial({color:0xffc83d,metalness:.6,roughness:.3,emissive:0x3a2600});
+const glow=c=>new THREE.MeshStandardMaterial({color:c,emissive:c,emissiveIntensity:.6});
+
+/* ===== Building helpers ===== */
+function mesh(geo,material,x,y,z,parent=scene){
+  const m=new THREE.Mesh(geo,material);m.position.set(x,y,z);
+  m.castShadow=m.receiveShadow=true;parent.add(m);return m;
+}
+function box(w,h,d,material,x,y,z,parent){
+  const geo=new THREE.BoxGeometry(w,h,d), uv=geo.attributes.uv;
+  const faces=[[d,h],[d,h],[w,d],[w,d],[w,h],[w,h]]; // keeps texture scale even
+  for(let i=0;i<uv.count;i++){const f=faces[i>>2];uv.setXY(i,uv.getX(i)*f[0]/3,uv.getY(i)*f[1]/3)}
+  return mesh(geo,material,x,y,z,parent);
+}
+const cyl=(a,b,h,material,x,y,z,parent,seg=16)=>mesh(new THREE.CylinderGeometry(a,b,h,seg),material,x,y,z,parent);
+const ball=(r,material,x,y,z,parent)=>mesh(new THREE.SphereGeometry(r,16,12),material,x,y,z,parent);
+const solids=[]; // circles the player cannot walk through
+const solid=(x,z,r)=>solids.push({x,z,r});
+function interactive(x,y,z,prompt,action,radius=.6){
+  const g=new THREE.Group();g.position.set(x,y,z);scene.add(g);
+  g.userData={prompt,action};
+  const hit=ball(radius,new THREE.MeshBasicMaterial({visible:false}),0,0,0,g);hit.castShadow=false;
+  return g;
+}
+
+/* ===== Rooms, doors and torches ===== */
+const doors=[], flames=[];
+for(let i=0;i<5;i++){
+  const z=-i*SIZE;
+  if(i===3)[[7.9,14,-3.05,-42],[4.3,14,4.85,-42],[1.8,4.6,1.8,-46.7],[1.8,7.6,1.8,-38.8]].forEach(([w,d,x,cz])=>box(w,.4,d,floors[i],x,-.2,cz)); // leaves a real hole for the pit
+  else box(14,.4,14,floors[i],0,-.2,z);
+  if(i!==2)box(14,.4,14,walls[i],0,6.2,z);
+  [-7.25,7.25].forEach(x=>box(.5,6,14,walls[i],x,3,z));
+  [-6.7,6.7].forEach(x=>{
+    box(.3,.8,.2,wood,x,2.6,z);
+    const f=mesh(new THREE.ConeGeometry(.18,.55,8),new THREE.MeshBasicMaterial({color:0xff9a2e}),x,3.25,z);
+    f.castShadow=false;flames.push(f);
+  });
+}
+box(14,6,.5,walls[0],0,3,7);box(14,6,.5,walls[4],0,3,-63);
+for(let i=1;i<5;i++){
+  const z=7-i*SIZE;
+  [-4.25,4.25].forEach(x=>box(5.5,6,.6,walls[i-1],x,3,z));
+  box(3,2,.6,walls[i-1],0,5,z);
+  const d=interactive(0,2,z,'Press E to open the door',()=>{door.open=true;sound(90,.9,'sawtooth');noise(2,300,.5);say('The stone door grinds open.')},.1);
+  box(3,4,.3,wood,0,0,0,d);
+  [-1,1].forEach(y=>box(3,.15,.4,stone,0,y,0,d));
+  ball(.12,gold,1,0,.25,d);ball(.12,gold,1,0,-.25,d);
+  const door={mesh:d,z,open:false,t:0};doors.push(door);
+}
+
+/* ===== Room decorations ===== */
+// 1. Entrance: pillars, barrels, crates
+[-4,4].forEach(x=>[-3,3].forEach(z=>{cyl(.45,.55,6,stone,x,3,z);solid(x,z,.6)}));
+[[-5.7,-5.5],[-4.6,-5.8],[5.6,4.8]].forEach(([x,z])=>{cyl(.55,.45,1.3,wood,x,.65,z);solid(x,z,.6)});
+box(1.2,1.2,1.2,wood,5.4,.6,-5.3);solid(5.4,-5.3,.9);
+// 2. Library: bookshelves, reading table, candle
+const books=['#8b2f2f','#2f5d8b','#3f7a45','#8b6a2f'].map(c=>new THREE.MeshStandardMaterial({color:c}));
+[-6.4,6.4].forEach(x=>[-18,-10].forEach(z=>{
+  box(.8,4,3,wood,x,2,z);solid(x,z-.8,.8);solid(x,z+.8,.8);
+  for(let s=0;s<3;s++)for(let b=0;b<9;b++)box(.3,.7+Math.random()*.25,.22,books[(s+b)%4],x-Math.sign(x)*.45,.8+s*1.2,z-1.2+b*.3);
+}));
+box(2.4,.15,1.3,wood,-3,1,-17);[-4,-2].forEach(x=>box(.15,1,1,wood,x,.5,-17));solid(-3,-17,1.2);
+cyl(.06,.06,.35,glow(0xffe9a0),-3.8,1.25,-17);
+// 3. Garden: trees, bushes, flowers, fountain, stars
+const leaf=mat('#2e6b30','#000','grass');
+[[-5,-24],[5,-24],[-5,-32],[5,-33]].forEach(([x,z])=>{cyl(.25,.4,2.5,wood,x,1.25,z);[0,1].forEach(k=>mesh(new THREE.ConeGeometry(1.5-k*.4,1.8,10),leaf,x,2.8+k*1,z));solid(x,z,.5)});
+for(let i=0;i<60;i++){
+  const x=(Math.random()<.5?-1:1)*(2.5+Math.random()*4),z=-28+(Math.random()-.5)*12;
+  cyl(.02,.02,.3,leaf,x,.15,z);ball(.08,glow([0xe0487a,0xf0d040,0x8a6cf0][i%3]),x,.33,z);
+}
+const water=new THREE.MeshStandardMaterial({color:0x2a8fc0,transparent:true,opacity:.7,roughness:.1,metalness:.3});
+cyl(1.6,1.8,.6,stone,0,.3,-30);const pool=cyl(1.4,1.4,.1,water,0,.62,-30);solid(0,-30,1.8);
+cyl(.2,.3,1.4,stone,0,1.3,-30);const drop=ball(.2,water,0,2.1,-30);
+const sp=[];for(let i=0;i<300;i++)sp.push((Math.random()-.5)*50,12+Math.random()*15,-28+(Math.random()-.5)*50);
+const sg=new THREE.BufferGeometry();sg.setAttribute('position',new THREE.Float32BufferAttribute(sp,3));
+scene.add(new THREE.Points(sg,new THREE.PointsMaterial({size:.15,color:0xffffff,fog:false})));
+// 4. Stone hall: columns, statues, altar
+[-4,4].forEach(x=>[-37,-42,-47].forEach(z=>{box(1,6,1,stone,x,3,z);box(1.4,.4,1.4,stone,x,.2,z);solid(x,z,.75)}));
+[-5.8,5.8].forEach(x=>{box(1,1,1,stone,x,.5,-44.5);cyl(.25,.5,1.6,stone,x,1.8,-44.5);ball(.35,stone,x,2.9,-44.5);solid(x,-44.5,.7)});
+box(1.4,1,1.4,stone,3,.5,-45);solid(3,-45,1);
+// 5. Treasure chamber: red carpet, gold piles
+box(3,.02,11,mat('#7a1c24','#000','none'),0,.02,-55);
+[[-5,-61],[5,-61],[-5.5,-52],[5.5,-55]].forEach(([x,z])=>{
+  for(let i=0;i<45;i++){const a=Math.random()*7,r=Math.random()*1.2;cyl(.18,.18,.07,gold,x+Math.cos(a)*r,(1.2-r)*Math.random()*.7+.05,z+Math.sin(a)*r).rotation.x=Math.random()-.5}
+  solid(x,z,1.1);
+});
+
+/* ===== Items ===== */
+const items=[];
+function item(name,x,y,z,build){
+  const g=interactive(x,y,z,'Press E to take the '+name,()=>{g.visible=false;inventory.push(name);sound(880,.25);setTimeout(()=>sound(1320,.3),100);say('You found the '+name+'!');hud()});
+  build(g);g.userData.y=y;items.push(g);
+}
+item('small key',-5.8,.6,-6.4,g=>{mesh(new THREE.TorusGeometry(.16,.05,8,20),gold,-.2,0,0,g);box(.45,.08,.08,gold,.15,0,0,g);box(.08,.18,.08,gold,.32,-.1,0,g)});
+item('health potion',-2.6,1.35,-17,g=>{ball(.2,glow(0xd8304f),0,0,0,g);cyl(.07,.07,.2,stone,0,.25,0,g)});
+item('silver coin',.8,.85,-29.2,g=>{cyl(.22,.22,.05,new THREE.MeshStandardMaterial({color:0xdfe6ee,metalness:.6,roughness:.2,emissive:0x333a44}),0,0,0,g,24).rotation.x=1.3});
+item('magic stone',3,1.4,-45,g=>mesh(new THREE.OctahedronGeometry(.3),glow(0x39d5ff),0,0,0,g));
+
+/* ===== Healing stations: on a side wall in every room ===== */
+const healGlow=glow(0x2dff8a);
+const rests=[[-1,1.5],[-1,-13],[-1,-29.5],[-1,-40],[1,-58]].map(([s,z],i)=>{
+  const g=new THREE.Group();g.position.set(s*6.85,0,z);g.rotation.y=-s*Math.PI/2;scene.add(g); // faces into the room
+  const body=[stone,wood,leaf,floors[3],gold][i];
+  box(1.5,2.1,.3,body,0,1.05,0,g);box(1.7,.15,.6,body,0,.08,.15,g);
+  box(.16,.6,.05,healGlow,0,1.65,.18,g);box(.6,.16,.05,healGlow,0,1.65,.18,g); // medical cross
+  box(.8,.4,.2,mat('#222a30','#000','none'),0,.95,.22,g).rotation.x=-.3; // control panel
+  [0xff5040,0xffd040,0x40ff80].forEach((c,k)=>ball(.05,glow(c),-.22+k*.22,.98,.35,g));
+  [-.66,.66].forEach(x=>box(.06,1.7,.06,healGlow,x,1.1,.18,g)); // healing lights
+  const top=[new THREE.ConeGeometry(.9,.4,4),new THREE.BoxGeometry(1.7,.2,.5),new THREE.SphereGeometry(.45,10,8),new THREE.OctahedronGeometry(.35),new THREE.SphereGeometry(.6,16,8,0,7,0,1.57)][i];
+  mesh(top,body,0,2.35,0,g);
+  solid(s*6.7,z,.45);
+  return {x:s*5.8,z,wall:s*6.3};
+});
+const healLight=new THREE.PointLight(0x30ff90,.7,5,1.5);scene.add(healLight);
+
+/* ===== Ruins: fallen pillars, broken furniture, rubble ===== */
+[[5.9,0],[5.9,-40]].forEach(([x,z])=>{cyl(.4,.4,2.4,stone,x,.4,z).rotation.x=Math.PI/2;cyl(.5,.55,.9,stone,x,.45,z+2);solid(x,z,.8);solid(x,z+2,.6)});
+[[5.3,-13.5],[-5.8,-56]].forEach(([x,z])=>{box(.8,.1,.8,wood,x,.3,z).rotation.z=.5;box(.1,.9,.8,wood,x+.6,.2,z).rotation.z=1.2;box(.1,.6,.1,wood,x-.3,.3,z+.3);solid(x,z,.6)});
+for(let i=0;i<90;i++){const r=i%5;mesh(new THREE.DodecahedronGeometry(.05+Math.random()*.14),stone,(i%2?1:-1)*(6+Math.random()*.8),.08,-r*SIZE+Math.random()*12-6).rotation.set(i,i*2,0)}
+const hp3=[];for(let i=0;i<60;i++)hp3.push(Math.random()*1.6-.8,Math.random()*2,Math.random()*1.6-.8);
+const hg=new THREE.BufferGeometry();hg.setAttribute('position',new THREE.Float32BufferAttribute(hp3,3));
+const sparks=new THREE.Points(hg,new THREE.PointsMaterial({size:.06,color:0x6dffb0}));sparks.visible=false;scene.add(sparks);
+const nearRest=()=>rests.find(r=>Math.hypot(pos.x-r.x,pos.z-r.z)<1.6);
+const moving=()=>keys.KeyW||keys.KeyA||keys.KeyS||keys.KeyD||keys.Space||pos.y>1.71;
+const inTrap=()=>traps.some(t=>t.t<3&&Math.abs(pos.x-t.x)<t.hx+.3&&Math.abs(pos.z-t.z)<t.hz+.3);
+function startRest(){
+  if(hp===100)return say('Your health is already full.');
+  if(cool>0)return say('Station recharging: '+Math.ceil(cool)+' seconds.');
+  if(moving())return say('Stand still to rest.');
+  if(inTrap())return say('It is not safe to rest here.');
+  resting=.001;[392,494,587,784].forEach((f,i)=>setTimeout(()=>{if(resting)sound(f,1.6)},i*600));
+}
+function stopRest(){resting=0;sparks.visible=false;$('restbox').hidden=true;$('healfx').style.opacity=0}
+function usePotion(){
+  const i=inventory.indexOf('health potion');
+  if(i<0)return say('You have no potion.');
+  if(hp===100)return say('Your health is already full.');
+  inventory.splice(i,1);heal(30);
+}
+
+// Treasure chest
+let openTime=0;
+const chest=interactive(0,0,-60,'Press E to unlock the chest',()=>{
+  if(openTime)return;
+  if(!inventory.includes('small key')){sound(120,.3,'square');return say('Locked. You need the small key from the Old Entrance.')}
+  openTime=.01;sound(520,1.2,'triangle');say('The key turns. The chest opens!');
+},.1);
+box(2,.9,1.2,wood,0,.45,0,chest);[-.7,.7].forEach(x=>box(.15,.94,1.24,gold,x,.45,0,chest));
+const lid=new THREE.Group();lid.position.set(0,.9,-.6);chest.add(lid);
+box(2,.4,1.2,wood,0,.2,.6,lid);[-.7,.7].forEach(x=>box(.15,.44,1.24,gold,x,.2,.6,lid));
+box(.3,.35,.12,gold,0,.8,.63,chest);box(1.7,.1,.9,gold,0,.87,0,chest);solid(0,-60,1.2);
+
+/* ===== Extra potions ===== */
+[[4.5,.6,-22.5],[-5,.6,-37.5]].forEach(p=>item('health potion',...p,g=>{ball(.2,glow(0xd8304f),0,0,0,g);cyl(.07,.07,.2,stone,0,.25,0,g)}));
+
+/* ===== Traps: each fires once per game ===== */
+const traps=[];
+// hx/hz: half size of the trigger area. low: can be jumped over.
+function trap(x,z,hx,hz,low,colour,snd,build){
+  const g=new THREE.Group();g.position.set(x,0,z);scene.add(g);
+  const ring=mesh(new THREE.RingGeometry(Math.max(hx,hz)*.85,Math.max(hx,hz),32),new THREE.MeshBasicMaterial({color:0xff3018}),x,.075,z);
+  ring.rotation.x=-Math.PI/2;ring.visible=false;ring.castShadow=false;
+  traps.push({x,z,hx,hz,low,colour,snd,ring,anim:build(g),t:0,w:0});
+  return traps[traps.length-1];
+}
+const clamp=v=>Math.min(1,Math.max(0,v));
+function spikeBed(material,plate,sides,r){
+  return g=>{
+    box(1.8,.04,1.8,plate,0,.01,0,g);
+    const s=new THREE.Group();g.add(s);
+    for(let x=-.6;x<=.6;x+=.4)for(let z=-.6;z<=.6;z+=.4)mesh(new THREE.ConeGeometry(r,.9,sides),material,x,0,z,s);
+    return t=>s.position.y=-.55+clamp(t*6)*1;
+  };
+}
+function collapse(material){
+  return g=>{
+    const hole=mesh(new THREE.CircleGeometry(1.3,20),new THREE.MeshBasicMaterial({color:0}),0,.012,0,g);hole.rotation.x=-Math.PI/2;
+    const parts=[];
+    for(let x=-1;x<2;x++)for(let z=-1;z<2;z++)parts.push(box(.66,.05,.66,material,x*.68,.03,z*.68,g));
+    return t=>{hole.visible=t>0;parts.forEach((p,i)=>{const k=clamp(t*2-i*.04);p.position.y=.03-k*1.2;p.rotation.set(k*(i%3-1),0,k*(i%2-.5))})};
+  };
+}
+// Room 1: pressure plate with darts, falling stone
+trap(1.6,-1.5,.8,.8,true,'#b00',()=>{sound(900,.12,'square');noise(.3,5000,.3)},g=>{
+  const plate=box(1.6,.06,1.6,mat('#4d443b','#1d1915','tile'),0,.02,0,g);
+  const darts=[-.4,0,.4].map(z=>{const d=cyl(.03,.03,.8,gold,-5,1.2,z,g);d.rotation.z=Math.PI/2;return d});
+  return t=>{plate.position.y=.02-clamp(t*8)*.04;darts.forEach(d=>{d.visible=t>0&&t<.8;d.position.x=-7+t*14})};
+});
+trap(-1.5,-4.2,1,1,false,'#b00',()=>noise(1.2,200,.9),g=>{
+  const mark=mesh(new THREE.RingGeometry(.5,.56,7),new THREE.MeshBasicMaterial({color:0x221a12}),0,.015,0,g);mark.rotation.x=-Math.PI/2;
+  const rocks=[[0,0,.75],[.8,.3,.35],[-.7,-.4,.3]].map(([x,z,r])=>mesh(new THREE.DodecahedronGeometry(r),stone,x,6,z,g));
+  const d=[];for(let i=0;i<120;i++){const a=Math.random()*7;d.push(Math.cos(a),Math.random()*.6,Math.sin(a))}
+  const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(d,3));
+  const dm=new THREE.PointsMaterial({size:.14,color:0xb8a488,transparent:true}),cloud=new THREE.Points(geo,dm);g.add(cloud);
+  return t=>{
+    rocks.forEach((r,i)=>{r.visible=t>0;r.position.y=Math.max(i?.25:.55,5.8-(18-i*3)*t*t);r.rotation.x=Math.min(t,.6)*4});
+    const k=t-.55;cloud.visible=k>0&&k<2;cloud.scale.setScalar(.6+k*1.3);dm.opacity=clamp(1-k/2);
+  };
+});
+// Room 2: needle floor, falling bookshelf
+trap(1.6,-11.3,.9,.9,true,'#b00',()=>{sound(1500,.2,'sawtooth');noise(.25,6000,.35)},spikeBed(new THREE.MeshStandardMaterial({color:0xcfd6dd,metalness:.7,roughness:.3}),mat('#4a2d19','#1d1008','wood'),6,.05));
+trap(1.6,-16.5,1.1,.9,false,'#b00',()=>{sound(70,.8,'sawtooth');noise(1,700,.7)},g=>{
+  const p=new THREE.Group();p.position.x=1.6;g.add(p);
+  box(.7,3.2,1.6,wood,.35,1.6,0,p);
+  for(let s=0;s<3;s++)for(let b=0;b<5;b++)box(.2,.6,.2,books[(s+b)%4],-.05,.7+s,-.55+b*.28,p);
+  solid(3.55,-16.5,.5);
+  return t=>p.rotation.z=Math.min(1.45,t*t*5);
+});
+// Room 3: poisonous plant, collapsing ground
+trap(3.2,-25.5,1.2,1.2,false,'#2a8a1a',()=>{noise(.9,2500,.4);sound(180,.9,'sawtooth')},g=>{
+  for(let i=0;i<7;i++){const a=i*.9;mesh(new THREE.ConeGeometry(.2,.8,6),leaf,Math.cos(a)*.4,.3,Math.sin(a)*.4,g).rotation.set(Math.sin(a)*.8,0,-Math.cos(a)*.8)}
+  const bulb=ball(.3,glow(0x8a2a9a),0,.3,0,g);
+  const spores=Array.from({length:14},()=>ball(.07,glow(0x7dff3a),0,0,0,g));
+  const gas=new THREE.MeshBasicMaterial({color:0x55ee22,transparent:true,opacity:.22,depthWrite:false});
+  const puffs=Array.from({length:8},()=>ball(.5,gas,0,1,0,g));
+  return t=>{puffs.forEach((p,i)=>{p.visible=t>0&&t<3;p.castShadow=false;p.position.set(Math.cos(i*.8)*t*.6,.8+(i%3)*.4,Math.sin(i*.8)*t*.6);p.scale.setScalar(.3+t*.6)});gas.opacity=.3*clamp(1-t/3);bulb.position.y=.3+clamp(t*3)*1;bulb.scale.setScalar(1+clamp(t*3)*.6);spores.forEach((s,i)=>{s.visible=t>0&&t<1.6;s.position.set(Math.cos(i*2.4)*t*1.2,1.3+Math.sin(i)*t,Math.sin(i*2.4)*t*1.2)})};
+});
+trap(-2.8,-24,1,1,true,'#5a3a10',()=>noise(1.4,350,.9),collapse(mat('#4a5c28','#2a2010','grass')));
+// Room 4: swinging blade, bronze spikes
+trap(1.6,-39,1.3,.5,false,'#b00',()=>{noise(.6,1800,.5);sound(300,.7,'sawtooth')},g=>{
+  const p=new THREE.Group();p.position.y=5.6;g.add(p);
+  cyl(.06,.06,4,wood,0,-2,0,p);
+  cyl(.9,.9,.08,new THREE.MeshStandardMaterial({color:0x9aa0a8,metalness:.8,roughness:.3}),0,-4.3,0,p,24).rotation.x=Math.PI/2;
+  return t=>p.rotation.z=1.5*Math.cos(t*3.2)*Math.exp(-t*.35);
+});
+trap(-1.8,-45,.9,.9,true,'#b00',()=>{sound(110,.4,'square');noise(.4,3000,.5)},spikeBed(new THREE.MeshStandardMaterial({color:0xa8702c,metalness:.6,roughness:.4}),mat('#565b60','#1c1e20','tile'),4,.14));
+// Room 5: laser tripwire, collapsing gold floor
+trap(1.5,-53,1.7,.25,true,'#f00',()=>{sound(1200,.6,'square');setTimeout(()=>sound(900,.6,'square'),150)},g=>{
+  [-1.7,1.7].forEach(x=>cyl(.1,.15,1,gold,x,.5,0,g));
+  const m=new THREE.MeshBasicMaterial({color:0xff1020,transparent:true});
+  const beams=[.4,.65,.9].map(y=>{const b=box(3.4,.025,.025,m,0,y,0,g);b.castShadow=false;return b});
+  return t=>{m.opacity=t>0&&t<2?1:t?0:.6;beams.forEach(b=>b.scale.y=b.scale.z=t>0&&t<2?3+Math.sin(t*40):1)};
+});
+trap(-2.2,-57,1,1,true,'#b00',()=>{noise(1.5,500,.9);sound(60,1.2,'triangle')},collapse(mat('#80602a','#3a2a0c','tile')));
+
+// Stone Hall: hidden pit with hatch doors
+const pitBlock={x:1.8,z:-43.5,r:-1};solids.push(pitBlock);
+const pit=trap(1.8,-43.5,.9,.9,true,'#000',()=>{noise(1.6,600,.9);sound(55,1.4,'sawtooth')},g=>{
+  const dark=mat('#2a2622','#0c0a08','brick');
+  [-.95,.95].forEach(a=>{box(.1,4,2,dark,a,-2.4,0,g);box(1.8,4,.1,dark,0,-2.4,a,g)});
+  box(1.8,.1,1.8,dark,0,-4.4,0,g);
+  for(let x=-.6;x<=.6;x+=.4)for(let z=-.6;z<=.6;z+=.4)mesh(new THREE.ConeGeometry(.09,.8,5),stone,x,-4,z,g);
+  const hatch=[-1,1].map(s=>{const h=new THREE.Group();h.position.set(s*.9,-.05,0);g.add(h);box(.89,.1,1.79,floors[3],-s*.45,0,0,h);return h});
+  return t=>{pitBlock.r=t>0?1.1:-1;hatch.forEach((h,i)=>h.rotation.z=(i?1:-1)*clamp(t*3)*1.5)};
+});
+pit.dip=1.4;
+pit.onFire=()=>{if(Math.hypot(pos.x-pit.x,pos.z-pit.z)<1.5){pos.x=pit.x-1.55;pos.z=pit.z}}; // climb out at the edge
+traps.filter(t=>t.z===-24||t.z===-57).forEach(t=>t.dip=.8);
+
+/* ===== Dust and chest glow ===== */
+const dp=[];
+for(const r of [0,1,3,4])for(let i=0;i<150;i++)dp.push(Math.random()*13-6.5,Math.random()*5,-r*SIZE+Math.random()*13-6.5);
+const dg=new THREE.BufferGeometry();dg.setAttribute('position',new THREE.Float32BufferAttribute(dp,3));
+const dust=new THREE.Points(dg,new THREE.PointsMaterial({size:.025,color:0xffdca8,transparent:true,opacity:.6}));scene.add(dust);
+const chestLight=new THREE.PointLight(0xffc040,.6,8,1.5);chestLight.position.set(0,1.4,-59.6);scene.add(chestLight);
+box(1.7,.03,.9,new THREE.MeshBasicMaterial({color:0xffe27a}),0,.93,0,chest);
+
+/* ===== Noise and room ambience ===== */
+function noise(len,freq,vol){
+  if(!audio||!sfxOn)return;
+  const n=audio.sampleRate*len|0,b=audio.createBuffer(1,n,audio.sampleRate),d=b.getChannelData(0);
+  for(let i=0;i<n;i++)d[i]=(Math.random()*2-1)*(1-i/n);
+  const s=audio.createBufferSource(),f=audio.createBiquadFilter(),v=audio.createGain();
+  s.buffer=b;f.type='lowpass';f.frequency.value=freq;v.gain.value=vol;
+  s.connect(f);f.connect(v);v.connect(audio.destination);s.start();
+}
+setInterval(()=>{
+  if(state!=='play')return;
+  if(Math.random()<.4)noise(.04,5000,.08); // torch crackle
+  if(Math.random()>.12)return;
+  const r=Math.max(0,Math.min(4,Math.floor((7-pos.z)/SIZE)));
+  if(r===1)sound(1100+Math.random()*300,.15); // dripping water
+  else if(r===2){sound(2400,.1);setTimeout(()=>sound(2900,.12),130)} // birds
+  else if(r===4)sound(1760,1.2); // golden chime
+  else noise(2.5,250,.2); // wind
+},400);
+
+/* ===== Lights ===== */
+scene.add(new THREE.HemisphereLight(0x8890b0,0x302018,.45));
+const torches=[0,1].map(()=>{const l=new THREE.PointLight(0xff8a30,1,14,1.5);scene.add(l);return l});
+const main=new THREE.PointLight(0xffe0b0,.7,20,1.2);main.castShadow=true;main.shadow.mapSize.set(1024,1024);main.shadow.bias=-.004;scene.add(main);
+
+/* ===== Audio (generated, no files) ===== */
+let audio,musicOn=true,sfxOn=true,note=0;
+function tone(freq,len,type,vol){
+  if(!audio)return;
+  const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime;
+  o.type=type;o.frequency.value=freq;
+  g.gain.setValueAtTime(.001,t);g.gain.exponentialRampToValueAtTime(vol,t+.03);g.gain.exponentialRampToValueAtTime(.001,t+len);
+  o.connect(g);g.connect(audio.destination);o.start(t);o.stop(t+len);
+}
+const sound=(f,len,type='sine')=>sfxOn&&tone(f,len,type,.12);
+setInterval(()=>{
+  if(!musicOn||state!=='play')return;
+  if(note%8===0)tone(73.4,5,'triangle',.08);
+  if(note%2===0)tone([293.7,349.2,392,440,523.3][Math.random()*5|0],1.8,'sine',.04);
+  note++;
+},600);
+function toggle(which){
+  if(which==='music'){musicOn=!musicOn;$('music').textContent='Music: '+(musicOn?'on':'off')}
+  else{sfxOn=!sfxOn;$('sfx').textContent='Sound effects: '+(sfxOn?'on':'off')}
+  say('Music '+(musicOn?'on':'off')+', sound effects '+(sfxOn?'on':'off'));
+}
+
+/* ===== Game state and UI ===== */
+let state='menu',hp,inventory,yaw,pitch,vy,msgTime=0,target=null,shake=0,warnTime=0,resting=0,cool=0,sit=0;
+const pos=new V(), keys={};
+function say(t){$('msg').textContent=t;msgTime=3.5}
+function hud(){
+  $('hp').textContent=hp;$('fill').style.width=hp+'%';
+  $('fill').style.background=hp>50?'#4fb286':hp>25?'#f2c14e':'#d9485f';
+  $('inv').innerHTML='<b>Inventory</b><br>'+(inventory.join('<br>')||'Empty');
+}
+function heal(n){const gain=Math.min(n,100-hp);hp+=gain;sound(660,.6);sound(990,.9);say('+'+gain+' HP RECOVERED');hud()}
+function show(mode,title,text){
+  state=mode;$('screen').hidden=mode==='play';
+  if(title){$('title').textContent=title;$('text').textContent=text}
+  $('play').hidden=mode==='end';$('again').hidden=mode==='menu';
+}
+function reset(){
+  hp=100;inventory=[];yaw=pitch=vy=openTime=cool=sit=0;stopRest();lid.rotation.x=0;
+  pos.set(0,1.7,4);
+  doors.forEach(d=>{d.open=false;d.t=0;d.mesh.position.set(0,2,d.z)});
+  items.forEach(i=>i.visible=true);
+  traps.forEach(t=>{t.t=t.w=0;t.hit=false;t.ring.visible=false;t.anim(0)});shake=0;$('warn').textContent='';$('flash').style.opacity=0;
+  hud();say('Search carefully. The key is hidden in this room.');
+}
+function lock(){
+  try{const p=renderer.domElement.requestPointerLock();if(p)p.catch(()=>{})}catch(e){}
+}
+function resume(){
+  if(!audio)try{audio=new (window.AudioContext||window.webkitAudioContext)()}catch(e){}
+  show('play');document.activeElement.blur();lock();
+}
+function pause(){for(const k in keys)keys[k]=false;show('paused','Paused','Take a breath. Your progress is kept.');$('play').textContent='Resume';document.exitPointerLock()}
+function end(win){
+  show('end',win?'You win!':'Game over',win?'You unlocked the treasure chest. Collected: '+inventory.join(', ')+'.':'Your health reached zero.');
+  document.exitPointerLock();
+}
+
+/* ===== Input ===== */
+$('play').onclick=resume;
+$('again').onclick=()=>{reset();resume()};
+$('music').onclick=()=>toggle('music');
+$('sfx').onclick=()=>toggle('sfx');
+addEventListener('keydown',e=>{
+  if(e.code==='Space')e.preventDefault();
+  if(e.repeat)return;
+  if(e.code==='KeyM')toggle('music');
+  if(e.code==='KeyN')toggle('sfx');
+  if(e.code==='KeyP'||e.code==='Escape'){if(state==='play')pause();else if(state==='paused')resume();return}
+  if(state!=='play')return;
+  keys[e.code]=true;
+  if(resting)return;
+  if(e.code==='KeyE'){
+    if(target)target.action();else if(nearRest())startRest();else usePotion();
+  }
+  if(e.code==='KeyH')usePotion();
+});
+addEventListener('keyup',e=>keys[e.code]=false);
+let dragging=false;
+renderer.domElement.addEventListener('mousedown',()=>{dragging=true;if(state==='play')lock()});
+addEventListener('mouseup',()=>dragging=false);
+addEventListener('mousemove',e=>{
+  if(state!=='play'||!(document.pointerLockElement||dragging))return;
+  yaw-=e.movementX*.0023;pitch=Math.max(-1.4,Math.min(1.4,pitch-e.movementY*.0023));
+});
+let wasLocked=false;
+document.addEventListener('pointerlockchange',()=>{
+  if(!document.pointerLockElement&&wasLocked&&state==='play')pause();
+  wasLocked=!!document.pointerLockElement;
+});
+
+/* ===== Game loop ===== */
+function blocked(x,z){
+  if(Math.abs(x)>6.6||z>6.4||z<-62.4)return true;
+  if(doors.some(d=>Math.abs(z-d.z)<.7&&(Math.abs(x)>1.1||d.mesh.position.y<5)))return true;
+  return solids.some(s=>Math.hypot(x-s.x,z-s.z)<s.r+.3);
+}
+function move(dt){
+  const f=(keys.KeyW?1:0)-(keys.KeyS?1:0), s=(keys.KeyD?1:0)-(keys.KeyA?1:0);
+  const len=Math.hypot(f,s)||1, step=4.5*dt/len;
+  const dx=(-Math.sin(yaw)*f+Math.cos(yaw)*s)*step, dz=(-Math.cos(yaw)*f-Math.sin(yaw)*s)*step;
+  if(!blocked(pos.x+dx,pos.z))pos.x+=dx;
+  if(!blocked(pos.x,pos.z+dz))pos.z+=dz;
+  if(keys.Space&&pos.y<=1.7){vy=5.5;sound(220,.15)}
+  vy-=14*dt;pos.y+=vy*dt;
+  if(pos.y<1.7){pos.y=1.7;vy=0}
+}
+const ray=new THREE.Raycaster();ray.far=3.5;
+function findTarget(){
+  ray.setFromCamera({x:0,y:0},camera);
+  for(const hit of ray.intersectObjects(scene.children,true)){
+    if(hit.object.isPoints)continue;
+    let o=hit.object,visible=true,data=null;
+    for(;o&&o!==scene;o=o.parent){if(!o.visible)visible=false;if(o.userData.action)data=o.userData}
+    if(visible)return data;
+  }
+  return null;
+}
+const clock=new THREE.Clock();
+let time=0;
+function loop(){
+  requestAnimationFrame(loop);
+  const dt=Math.min(clock.getDelta(),.05);time+=dt;
+  const room=Math.max(0,Math.min(4,Math.floor((7-pos.z)/SIZE)));
+  if(state==='play'){
+    move(dt);
+    doors.forEach(d=>{if(!d.open)return;d.t+=dt;
+      const k=clamp((d.t-.5)/1.8);d.mesh.position.y=2+4*k*k*(3-2*k);
+      d.mesh.position.x=d.t<2.3?Math.sin(d.t*60)*.025:0;
+    });
+    traps.forEach(t=>{
+      if(t.t){t.t+=dt;t.anim(t.t);return}
+      const inside=Math.abs(pos.x-t.x)<=t.hx&&Math.abs(pos.z-t.z)<=t.hz&&!(t.low&&pos.y>2);
+      if(!t.w){ // armed: give a short warning first
+        if(inside){t.w=.7;sound(1000,.15,'square');noise(.2,2000,.3);warnTime=.7;$('warn').textContent='⚠ Click… move!'}
+        return;
+      }
+      t.w-=dt;t.ring.visible=Math.sin(t.w*35)>0;
+      if(t.w>0)return;
+      t.w=0;t.ring.visible=false;t.t=.001;t.snd();warnTime=2;
+      if(inside){
+        t.hit=true;stopRest();hp=Math.max(0,hp-25);shake=.5;hud();
+        $('warn').textContent='TRAP ACTIVATED! -25 HP';
+        $('flash').style.background=t.colour;$('flash').style.opacity=.55;setTimeout(()=>$('flash').style.opacity=0,250);
+      }else $('warn').textContent='You dodged the trap!';
+      if(t.onFire)t.onFire();
+      if(!hp)end(false);
+    });
+    if((warnTime-=dt)<0)$('warn').textContent='';
+    shake=Math.max(0,shake-dt);
+    cool=Math.max(0,cool-dt);
+    if(resting){
+      if(moving()){stopRest();say('Rest interrupted.')}
+      else{
+        resting+=dt;
+        $('restbox').hidden=false;$('restfill').style.width=Math.min(100,resting/3*100)+'%';
+        $('healfx').style.opacity=.35+Math.sin(time*5)*.2;
+        sparks.visible=true;sparks.position.set(pos.x-Math.sin(yaw),(resting*.6)%1,pos.z-Math.cos(yaw));
+        if(resting>=3){stopRest();cool=8;heal(25)}
+      }
+    }
+    sit+=((resting?1:0)-sit)*Math.min(1,dt*5);
+    dust.position.y=Math.sin(time*.3)*.25;dust.position.x=Math.sin(time*.17)*.2;
+    chestLight.intensity=openTime?.6+Math.min(2.5,openTime*1.5):.6+Math.sin(time*2)*.15;
+    if(openTime){openTime+=dt;lid.rotation.x=-Math.min(1.9,openTime*1.3);if(openTime>2.2&&state==='play')end(true)}
+    if((msgTime-=dt)<0)$('msg').textContent='';
+  }
+  items.forEach((g,i)=>{g.position.y=g.userData.y+Math.sin(time*2+i)*.06;g.rotation.y=time});
+  flames.forEach((f,i)=>f.scale.set(1,1+Math.sin(time*13+i*2)*.2+Math.random()*.15,1));
+  drop.scale.setScalar(1+Math.sin(time*4)*.15);pool.position.y=.62+Math.sin(time*2)*.015;
+  torches.forEach((l,i)=>{l.position.set(i?6.2:-6.2,3.4,-room*SIZE);l.intensity=1+Math.sin(time*11+i*3)*.12+Math.random()*.1});
+  main.position.set(0,5.3,-room*SIZE+1);
+  main.color.setHex([0xffc890,0x9a78ff,0x90c0ff,0xc0e0e8,0xffc840][room]);
+  scene.fog.color.setHex([0x120c06,0x0c0716,0x07140f,0x0a1014,0x1a1004][room]);
+  healLight.position.set(rests[room].wall,1.8,rests[room].z);
+  healLight.intensity=resting?1.6+Math.sin(time*12)*.6:cool>0?.15:.7;
+  healGlow.emissiveIntensity=resting?.7+Math.sin(time*12)*.3:cool>0?.1:.6;
+  const bob=state==='play'&&pos.y===1.7&&(keys.KeyW||keys.KeyA||keys.KeyS||keys.KeyD)?Math.sin(time*10)*.045:0;
+  camera.position.set(pos.x+(Math.random()-.5)*shake*.25,pos.y-sit*.25-traps.reduce((a,t)=>a+(t.dip&&t.hit&&t.t<1.2?Math.sin(t.t/1.2*Math.PI)*t.dip:0),0)+bob+(Math.random()-.5)*shake*.25,pos.z);camera.rotation.set(pitch,yaw,0);
+  camera.updateMatrixWorld();
+  target=state==='play'?findTarget():null;
+  $('prompt').textContent=state!=='play'||resting?'':target?target.prompt:nearRest()?(hp===100?'Healing station: health full':cool>0?'Healing station ready in '+Math.ceil(cool)+'s':'HEALING STATION - PRESS E TO USE'):hp<100&&inventory.includes('health potion')?'Press E to use a health potion':'';
+  $('room').textContent=NAMES[room];
+  renderer.render(scene,camera);
+}
+reset();show('menu');loop();
+</script>
+</body>
+</html>
